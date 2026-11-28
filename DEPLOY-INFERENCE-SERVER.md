@@ -1,7 +1,5 @@
 # Deploying an Inference Server on Jetson
 
-Nov 9, 2026 · Yuval Dekel
-
 Package an ONNX model as an image, commit four manifests, and Argo CD deploys it to the Jetson. Triton serves it on the GPU over the v2 inference API.
 
 ## Before you start
