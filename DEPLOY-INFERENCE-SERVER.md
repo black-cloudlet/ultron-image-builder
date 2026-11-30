@@ -33,7 +33,20 @@ KServe and External Secrets are already on the device.
 | CPU | 1 core requested, up to 4 |
 
 - **TensorRT plans** load only in this image's TensorRT version: build them with `trtexec` from the same image, on an Orin. Name the file `model.plan` and set `modelFormat: tensorrt`.
-- **More memory or CPU:** set `resources` under `spec.predictor.model` in the InferenceService. Ask us first: the device is shared.
+- **More memory or CPU:** set `resources` under `spec.predictor.model` in the InferenceService. Ask us first: the device is shared. Only the values you write change; the rest stay as above:
+
+  ```yaml
+  spec:
+    predictor:
+      model:
+        resources:
+          requests:
+            memory: 12Gi
+          limits:
+            memory: 12Gi   # keep equal to the request: GPU allocations count against it
+  ```
+
+  Keep the GPU at one slice: a second is the same GPU, not more of it.
 
 ## 1. Model image
 
