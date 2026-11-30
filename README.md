@@ -806,4 +806,5 @@ The design record, with every decision and why, is `CLAUDE.md`.
 | `.github/workflows/build-iso.yml` | reusable: build the installer ISO |
 | `.github/workflows/ultron.yml` | the pipeline: base → bound-images → kiosk → microshift → services → ISO |
 | `DEPLOY-INFERENCE-SERVER.md` | for a model team: build a model image and deploy it with Argo CD as a KServe InferenceService on `triton-igpu` |
+| `BUILD-ARM64-IMAGES.md` | for a model team: a GitLab Runner on x86 RHEL 9 that builds arm64 images with podman and QEMU, air-gapped |
 | `CLAUDE.md` | the design record: decisions, rationale, open questions |
