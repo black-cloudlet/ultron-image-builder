@@ -26,7 +26,7 @@ RUN dnf install -y gdm gnome-kiosk-script-session firefox dejavu-sans-fonts && \
 # GNOME Shell's compiled theme. Rebuilt in a throwaway stage, so glib2-devel
 # (gresource, glib-compile-resources) stays out of the image.
 FROM kiosk AS shell-theme
-COPY kiosk/shell-theme.sh kiosk/login-background.css /tmp/shell-theme/
+COPY kiosk/branding/shell-theme.sh kiosk/branding/login-background.css /tmp/shell-theme/
 RUN dnf install -y glib2-devel && \
     bash /tmp/shell-theme/shell-theme.sh /tmp/shell-theme/login-background.css \
         /tmp/shell-theme/gnome-shell-theme.gresource
@@ -45,9 +45,9 @@ RUN test -f /usr/lib64/tegra-egl/ld.so.conf || { echo "no /usr/lib64/tegra-egl/l
 RUN test -f /usr/lib/udev/rules.d/61-gdm.rules || { echo "no /usr/lib/udev/rules.d/61-gdm.rules to mask"; exit 1; } && \
     ln -s /dev/null /etc/udev/rules.d/61-gdm.rules
 
-COPY kiosk/gdm-nvidia-relabel.conf /usr/lib/systemd/system/gdm.service.d/50-jetson-nvidia.conf
+COPY kiosk/display/gdm-nvidia-relabel.conf /usr/lib/systemd/system/gdm.service.d/50-jetson-nvidia.conf
 # Named after the file. -n: the build container has no policy to reload.
-COPY kiosk/jetson-gpu.cil /usr/share/selinux/packages/jetson-gpu.cil
+COPY kiosk/display/jetson-gpu.cil /usr/share/selinux/packages/jetson-gpu.cil
 RUN semodule -n -i /usr/share/selinux/packages/jetson-gpu.cil
 
 # A node that suspends stops MicroShift until a key is pressed; GNOME's login
@@ -55,7 +55,7 @@ RUN semodule -n -i /usr/share/selinux/packages/jetson-gpu.cil
 RUN systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
 
 # Keeps the GPU powered when idle: the login screen's pointer stalled on it.
-COPY kiosk/gpu-railgate.rules /usr/lib/udev/rules.d/99-jetson-gpu-railgate.rules
+COPY kiosk/display/gpu-railgate.rules /usr/lib/udev/rules.d/99-jetson-gpu-railgate.rules
 
 # The login screen's session menu offers every file here, and gdm pulls in
 # GNOME Shell's: a full desktop for whoever has the kiosk password. Keep only
@@ -67,36 +67,36 @@ RUN find /usr/share/wayland-sessions /usr/share/xsessions -name '*.desktop' \
 
 # sysusers and tmpfiles, not useradd and files in /var: /var in the image is
 # not deployed.
-COPY kiosk/sysusers.conf /usr/lib/sysusers.d/jetson-kiosk.conf
-COPY kiosk/sysusers-credential.conf \
+COPY kiosk/user/sysusers.conf /usr/lib/sysusers.d/jetson-kiosk.conf
+COPY kiosk/user/sysusers-credential.conf \
      /usr/lib/systemd/system/systemd-sysusers.service.d/50-jetson-kiosk.conf
-COPY kiosk/tmpfiles.conf /usr/lib/tmpfiles.d/jetson-kiosk.conf
-COPY --chmod=0555 kiosk/gnome-kiosk-script /usr/libexec/jetson-kiosk/gnome-kiosk-script
+COPY kiosk/user/tmpfiles.conf /usr/lib/tmpfiles.d/jetson-kiosk.conf
+COPY --chmod=0555 kiosk/session/gnome-kiosk-script /usr/libexec/jetson-kiosk/gnome-kiosk-script
 
 # The login screen's logo, background and kiosk's picture. dconf update
 # compiles /etc/dconf/db/gdm, the only form the greeter reads.
-COPY --chmod=0644 kiosk/login-logo.png kiosk/login-background.png kiosk/avatar.png \
+COPY --chmod=0644 kiosk/branding/login-logo.png kiosk/branding/login-background.png kiosk/branding/avatar.png \
      /usr/share/jetson-kiosk/
-COPY kiosk/gdm-logo.dconf /etc/dconf/db/gdm.d/10-jetson-kiosk-logo
+COPY kiosk/branding/gdm-logo.dconf /etc/dconf/db/gdm.d/10-jetson-kiosk-logo
 RUN dconf update
 
 # No autologin. The kiosk password opens neither ssh nor a console; GDM uses
 # gdm-password, not login.
-COPY kiosk/sshd-deny-kiosk.conf /etc/ssh/sshd_config.d/40-jetson-kiosk.conf
+COPY kiosk/lockdown/sshd-deny-kiosk.conf /etc/ssh/sshd_config.d/40-jetson-kiosk.conf
 RUN sed -i '0,/^account/s//account    required     pam_succeed_if.so quiet_success user != kiosk\n&/' \
         /etc/pam.d/login && \
     grep -m1 '^account' /etc/pam.d/login | grep -q 'user != kiosk' || \
     { echo "/etc/pam.d/login has no account line to put the kiosk rule before"; exit 1; }
 
 # First by name, so no later rule can answer for kiosk.
-COPY kiosk/polkit-deny-kiosk.rules /usr/share/polkit-1/rules.d/10-jetson-kiosk.rules
+COPY kiosk/lockdown/polkit-deny-kiosk.rules /usr/share/polkit-1/rules.d/10-jetson-kiosk.rules
 
 # JSON takes no comments: nothing that tries the internet, no disk cache
 # (eMMC), no file:// pages (a file picker would browse the disk), no way out of
 # the page.
-COPY kiosk/policies.json /etc/firefox/policies/policies.json
+COPY kiosk/session/policies.json /etc/firefox/policies/policies.json
 
 # /etc, so one device can point somewhere else without a rebuild.
-COPY kiosk/jetson-kiosk.conf /etc/jetson-kiosk.conf
+COPY kiosk/session/jetson-kiosk.conf /etc/jetson-kiosk.conf
 
 RUN bootc container lint

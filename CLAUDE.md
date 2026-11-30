@@ -299,10 +299,10 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
   image does not deploy. Still one tap (or Enter) on `kiosk` before the password: GNOME Shell
   40's greeter never selects a lone user itself (`loginDialog.js`), and `disable-user-list`
   asks for a username instead; skipping it needs greeter code. **Branding**:
-  `kiosk/login-logo.png` replaces Red Hat's logo through `/etc/dconf/db/gdm.d/10-jetson-kiosk-logo`
+  `kiosk/branding/login-logo.png` replaces Red Hat's logo through `/etc/dconf/db/gdm.d/10-jetson-kiosk-logo`
   and a build-time `dconf update` (Red Hat's is only a schema default, gdm's
   `org.gnome.login-screen.gschema.override`; drawn at the file's own pixel size), and
-  `kiosk/avatar.png` is `kiosk`'s picture via `Icon=` in the AccountsService file; both land in
+  `kiosk/branding/avatar.png` is `kiosk`'s picture via `Icon=` in the AccountsService file; both land in
   `/usr/share/jetson-kiosk/`, PNG only. Both come from `cloudlet-logo-light-bg.svg` (not in
   the repo): the logo with the wordmark recoloured `#FFFFFF`/`#C9D1CF` for the greeter's dark
   grey (the original's near-black text vanished there), padding trimmed, 56 px tall. The avatar
@@ -312,10 +312,10 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
   has no setting for it, only the theme's `#lockDialogGroup { background-color: #282828 }`
   inside `/usr/share/gnome-shell/gnome-shell-theme.gresource`. A throwaway `shell-theme` stage
   (`FROM kiosk`, installs `glib2-devel` for `gresource`/`glib-compile-resources`) runs
-  `kiosk/shell-theme.sh`: extracts every file, appends `kiosk/login-background.css` to
+  `kiosk/branding/shell-theme.sh`: extracts every file, appends `kiosk/branding/login-background.css` to
   `gnome-shell.css` (last, so it wins), recompiles uncompressed, and fails unless the stock CSS
   has `#lockDialogGroup`, the file list is unchanged and the CSS ends with ours; the final stage
-  `COPY --from`s only the result. `rpm -V gnome-shell` flags the file. `kiosk/login-background.png`
+  `COPY --from`s only the result. `rpm -V gnome-shell` flags the file. `kiosk/branding/login-background.png`
   is the maintainer's 1920×1080 brand backdrop with its centre cloud and `CLOUDLET | MAMRAM`
   removed (masked against a 61 px median and filled harmonically, so the glows' bands survive):
   the user list sits in the centre and the logo at the bottom. `background-size: cover`. The build deletes every other session file: GDM pulls in GNOME Shell's
@@ -357,7 +357,7 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
       `nvidia-sleep.sh`, which Tegra has not: masked in `/etc/udev/rules.d`.
     - `gdm` and `kiosk` in `video` (sysusers `m`): `nvmap`, `nvhost-*` and `nvgpu/*` are
       `root:video 0660`, as on NVIDIA's own Ubuntu (`99-tegra-devices.rules`).
-    - SELinux module `jetson-gpu` (`kiosk/jetson-gpu.cil`, `semodule -n -i` at build; a module
+    - SELinux module `jetson-gpu` (`kiosk/display/jetson-gpu.cil`, `semodule -n -i` at build; a module
       is named after its file, and jetson-1's hand-made one is `jetson-root`): those nodes are
       `device_t` and the login screen (`xdm_t`) is denied them; labelled `dri_device_t`. The
       session runs unconfined.
@@ -367,7 +367,7 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
     - `sleep`, `suspend`, `hibernate`, `hybrid-sleep` targets masked: GNOME's login screen may
       suspend on idle, and a suspended node stops MicroShift. Blanking is left at GNOME's
       default (the maintainer's call).
-    - **GPU rail-gating off** (`kiosk/gpu-railgate.rules`, udev): an idle GPU powers off
+    - **GPU rail-gating off** (`kiosk/display/gpu-railgate.rules`, udev): an idle GPU powers off
       (tegrastats `GR3D_FREQ 0%@[0,0]`) and the next frame waits for it, so the login screen's
       pointer stalled over the user entry (jetson-1, 2026-11; a `min_freq` floor did not help).
       Inferred, not proven: no hand test of `railgate_enable` = 0 was reported. Node-wide,
