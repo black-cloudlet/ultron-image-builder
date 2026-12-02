@@ -1,0 +1,4 @@
+% No plugins. Every listening plugin (management, Prometheus, MQTT, STOMP,
+% streams) opens a plaintext port by default; enabling one means a TLS-only
+% listener for it here and in rabbitmq.conf, and a change to the smoke test.
+[].

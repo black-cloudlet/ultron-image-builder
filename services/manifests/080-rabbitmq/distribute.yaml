@@ -1,0 +1,95 @@
+# app's credentials, as Secret ultron-rabbitmq-credentials, into every namespace
+# labelled ultron/rabbitmq-client=true, new ones included. The label is the
+# grant: whoever may label a namespace, or create one with the label set, gets
+# app's password. On MicroShift both are cluster-admin's alone (there is no
+# project self-provisioning); a role that adds either widens this. root's
+# password is never served: the Role names only app's Secret.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rabbitmq-credentials-reader
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rabbitmq-credentials-reader
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["rabbitmq-app-password"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rabbitmq-credentials-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rabbitmq-credentials-reader
+subjects:
+  - kind: ServiceAccount
+    name: rabbitmq-credentials-reader
+    namespace: rabbitmq
+---
+# conditions: a ClusterSecretStore can be named from any namespace, so without
+# them anyone allowed to create an ExternalSecret anywhere could read app's
+# password. Same label as the ClusterExternalSecret below.
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: rabbitmq-credentials
+spec:
+  conditions:
+    - namespaceSelector:
+        matchLabels:
+          ultron/rabbitmq-client: "true"
+  provider:
+    kubernetes:
+      remoteNamespace: rabbitmq
+      server:
+        caProvider:
+          type: ConfigMap
+          name: kube-root-ca.crt
+          namespace: rabbitmq
+          key: ca.crt
+      auth:
+        serviceAccount:
+          name: rabbitmq-credentials-reader
+          namespace: rabbitmq
+---
+# refreshInterval: a rotated password reaches clients within the hour unless
+# force-synced (passwords.yaml). Prefixed names: a client namespace may already
+# have its own rabbitmq-credentials, which ESO would neither replace nor adopt.
+# uri is AMQP 0-9-1 over TLS to vhost app; the client verifies the server with
+# the ca.crt of the device-ca-bundle ConfigMap in its namespace.
+apiVersion: external-secrets.io/v1
+kind: ClusterExternalSecret
+metadata:
+  name: ultron-rabbitmq-credentials
+spec:
+  externalSecretName: ultron-rabbitmq-credentials
+  namespaceSelectors:
+    - matchLabels:
+        ultron/rabbitmq-client: "true"
+  externalSecretSpec:
+    refreshInterval: 1h
+    secretStoreRef:
+      kind: ClusterSecretStore
+      name: rabbitmq-credentials
+    target:
+      name: ultron-rabbitmq-credentials
+      creationPolicy: Owner
+      template:
+        data:
+          username: app
+          password: "{{ .password }}"
+          host: rabbitmq.rabbitmq.svc.cluster.local
+          port: "5671"
+          vhost: app
+          uri: "amqps://app:{{ .password }}@rabbitmq.rabbitmq.svc.cluster.local:5671/app"
+    data:
+      - secretKey: password
+        remoteRef:
+          key: rabbitmq-app-password
+          property: password

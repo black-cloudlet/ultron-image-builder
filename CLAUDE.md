@@ -22,8 +22,8 @@ reaches the internet.
   is in git history
 - On the cluster: cert-manager, External Secrets, KServe (Standard mode), a Triton
   `ClusterServingRuntime`, a per-device CA published to every namespace, Valkey, MongoDB
-  (Percona Server) and PostgreSQL (one standalone pod each), from `services/`. Still to come:
-  RabbitMQ, the first `InferenceService`
+  (Percona Server), PostgreSQL and RabbitMQ (one standalone pod each), from `services/`. Still
+  to come: the first `InferenceService`
 - Every container image physically bound into the OS image (zero network at first boot)
 - A kiosk: a monitor on the Jetson's DisplayPort shows the frontend in Firefox, fullscreen. It
   must be on the Jetson itself (maintainer's requirement; a separate display box was offered and
@@ -455,7 +455,7 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
 - `microshift/manifest-images.sh` — prints every image the given manifest roots name, rendered
   with `oc kustomize` (release-info lists only the control plane, and `images:` transformers
   defeat a grep). The build embeds what it prints; `services/` uses it too.
-- `services/Containerfile` — nine numbered roots under `/usr/lib/microshift/manifests.d/`, plus
+- `services/Containerfile` — ten numbered roots under `/usr/lib/microshift/manifests.d/`, plus
   every image they name. MicroShift **sorts** the roots and applies each with the equivalent of
   `kubectl apply -k`, retrying a failing one **every 10 s for 10 minutes**
   (`pkg/kustomize/kustomize.go`) — that is the ordering and what covers a CRD not yet served.
@@ -818,14 +818,102 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
       environment).
     Not done: client certificates, a metrics exporter, replicas, connection pooling,
     extensions beyond the image's contrib. No backups, by decision (above).
+  - `080-rabbitmq/` — **checked locally, not dispatched, not on hardware.** One RabbitMQ node,
+    no operator (its CRDs and a controller, for one pod: MongoDB's reasoning). Our own
+    manifests, the tag in `rabbitmq.yaml` the pin: Red Hat's hardened
+    **`registry.access.redhat.com/hi/rabbitmq:4.3.8-1796177692`**, chosen as PostgreSQL's was
+    (same registry, already pinned in CRI-O; build tag, bumped for CVEs). Erlang/OTP 27.3; 87.8
+    MB compressed for arm64, against 89.8 MB for `docker.io/library/rabbitmq:4.4.1-alpine`;
+    `bash`, `sed`, `sha256sum`, `od`, `base64`, no `awk` or `openssl`; every plugin shipped, none
+    enabled; the entrypoint is `rabbitmq-server` itself (no wrapper reading `RABBITMQ_DEFAULT_*`);
+    its `/etc/rabbitmq/rabbitmq.conf` is all comments. **4.3, not 4.4**: the hardened streams are
+    4.2 and 4.3; upstream's 4.4.1 is on docker.io only. Signed for the build's policy: the
+    lookaside has signatures for the index (`sha256:c12debae…`) and the arm64 manifest
+    (`sha256:a9c34df4…`), key `199E2F91FD431D51`, naming `:4.3.8-1796177692` exactly on
+    `registry.access.redhat.com` and `registry.redhat.io`. Namespace `rabbitmq`, ClusterIP
+    `rabbitmq` and headless `rabbitmq-headless`, port 5671 (AMQP 0-9-1 over TLS) and nothing
+    else. 512Mi 1:1, CPU 250m → 1; 2Gi PVC on topolvm at `/var/lib/rabbitmq` (the image's data
+    directory), `OnRootMismatch` (kubelet's fsGroup pass would walk every message segment at
+    each mount), grace 120 s (a SIGKILL costs an index rebuild that grows with the backlog).
+    Sorts after `010`/`015` (its Certificate) and `020` (its passwords).
+    - **TLS only**: `listeners.tcp = none`, `listeners.ssl.default = 5671`; Secret `rabbitmq-tls`
+      from `ClusterIssuer/device-ca`, as Valkey's; `verify_none` (passwords authenticate) and no
+      CA file. **Renewal needs nothing**, unlike PostgreSQL: Erlang's `ssl` revalidates its PEM
+      cache every two minutes by mtime, and kubelet's Secret swap writes new files, so new
+      connections got a swapped leaf after ~106 s locally, no restart. Clients verify with
+      `device-ca-bundle` against `rabbitmq.rabbitmq.svc.cluster.local`.
+    - **Erlang distribution on loopback**: `distribution.listener.interface = 127.0.0.1` and
+      `ERL_EPMD_ADDRESS=127.0.0.1`; otherwise 25672 and epmd's 4369 listen on the pod address,
+      and the cookie is all between another pod and code execution in the broker.
+      `RABBITMQ_NODENAME=rabbit@localhost`: the CLI finds the node there, and the data directory
+      (`mnesia/rabbit@localhost`) never follows the pod's hostname. `HOME=/run/rabbitmq`, a
+      memory emptyDir: the cookie is made there at every start, and only `rabbitmqctl` in the
+      same container uses it (`oc exec` shares `HOME`). On the data volume kubelet's fsGroup pass
+      would make it group-readable, and Erlang then refuses to start (`Cookie file … must be
+      accessible by owner only`, seen locally).
+    - **Users are definitions**, imported at every boot (`definitions.import_backend =
+      local_filesystem`, `definitions.local.path`). `definitions.json` in git is a template with
+      `@RABBITMQ_<USER>_PASSWORD_HASH@`; the init container (same image) runs
+      `render-definitions.sh` under `bash` (`printf` `\x` escapes are not POSIX): each projected
+      file is a user's password, checked as ESO's letters and digits with no byte after them,
+      hashed as `rabbit_password_hashing_sha256` (base64 of a random 4-byte salt and SHA-256 of
+      salt and password), and written into a memory emptyDir. Only hashes reach the broker's
+      container. With definitions to import RabbitMQ **never creates `guest`** (`Will not seed
+      default virtual host and user: have definitions to load`); `loopback_users.guest = true`
+      stays as a net. `root` (tag `administrator`) and `app` (no tags), both with everything on
+      vhost `app`, the only vhost (no `/`). Over AMQP the tag grants nothing: it is what a
+      management API would check. Administration is `rabbitmqctl` over `oc exec`, no password.
+      The import resets a defined user's password, tags and permissions to git's at every start
+      (a hand `set_user_tags` was undone, locally); a user added by hand survives, and so does one
+      dropped from the template, with its last password.
+    - `passwords.yaml`, `distribute.yaml` as Valkey's: `Password` generator (64, no symbols,
+      `allowRepeat`), `CreatedOnce`/`Orphan` ExternalSecrets `rabbitmq-root-password` and
+      `rabbitmq-app-password`; Secret `ultron-rabbitmq-credentials` (`username: app`,
+      `password`, `host`, `port: 5671`, `vhost: app`, `uri`
+      `amqps://app:…@rabbitmq.rabbitmq.svc.cluster.local:5671/app`) in every namespace labelled
+      **`ultron/rabbitmq-client=true`**, the store's `conditions` the same selector. Rotation is
+      Valkey's procedure with `rabbitmq-*` names and `oc delete pod -n rabbitmq rabbitmq-0`.
+      **root's password never leaves `rabbitmq`.**
+    - `vm_memory_high_watermark.absolute = 256MiB`, half the limit. RabbitMQ sizes a relative
+      watermark from the **host's** RAM (`… of 16087 MiB total` in a 512 MiB container,
+      locally): on the SOM ~19 GB, and the OOM killer would act first.
+      `disk_free_limit.absolute = 256MiB`. Classic queues v2 keep messages on disk: 600 MiB
+      into one queue left the broker at 136 MiB. The default queue type stays classic; quorum
+      queues work on one node and fsync more.
+    - `enabled_plugins` is `[].`: every listening plugin (management, Prometheus, MQTT, STOMP,
+      streams) opens a plaintext port by default.
+    - Probes `tcpSocket` on `amqps` (startup five minutes): a bare connect and close logs
+      nothing, and the listener opens only after the import and queue recovery;
+      `rabbitmq-diagnostics` boots an Erlang VM per call (~0.8 s). Scheduler busy-wait is
+      already `none` in 4.3's own `SERVER_ERL_ARGS`; schedulers followed the CPU quota (1).
+    - Cuttlefish validates `rabbitmq.conf` **at boot**, never at build:
+      `log.console.use_colors = false` (it takes `on`/`off`) was `BOOT FAILED` locally. Change
+      a key only with a boot.
+    **Locally** (Docker, the amd64 variant of the same build, as UID 1000660000 in group 0 with
+    that fsGroup, capabilities dropped, 512 MiB, 1 CPU, the config laid out as kubelet mounts a
+    ConfigMap): boot in ~4 s; only 5671 on the pod address; `app` and `root` publish and
+    consume on `app` over verified TLS 1.3 (pika); a wrong password, `guest`, vhost `/`, a wrong
+    hostname and plaintext refused; durable messages in classic and quorum queues survive a
+    SIGTERM (exit 0 in 1.4 s) and a SIGKILL (recovered in ~4 s); rotation by re-render and
+    restart refuses the old password; the hashes match an independent Python implementation,
+    and `unhex` round-trips all 256 bytes; `render-definitions.sh` under 32Mi/100m and against
+    no files, an empty, symbol, trailing-newline, upper-case or unused file, a template user
+    without one, and failing `sha256sum`, `od` and `base64` stubs, each stopping with its
+    reason and writing nothing; the smoke test's render sections over all ten roots
+    (kustomize 5.4.3 and a YAML-to-JSON stand-in for `oc`) with fifty-two broken RabbitMQ
+    variants each caught. Never run: arm64, CRI-O or MicroShift, the embed under the vendor
+    image's `policy.json`, ESO's generator, cert-manager issuing, topolvm's fsGroup, cgroup v2's
+    CPU quota. Not done: client certificates, a metrics exporter, the management UI,
+    MQTT/STOMP/streams, replicas, a user or vhost per client.
   **Resources rule**, every root: memory request = limit (OOM-killed at its own ceiling, never
   evicted for outgrowing a request), CPU limit = 4 × request (burst room at start-up). Pods
   stay Burstable. Upstream sets almost none of this.
   **Images are derived from the render**: the version ARGs are the only pin, except Valkey's,
-  MongoDB's and PostgreSQL's, each the tag in its StatefulSet. Ten today (`015`/`025` add
-  none): cert-manager ×3, External Secrets, `kserve-controller`, `kube-rbac-proxy`,
-  `valkey:9.1.1-alpine3.24`, `percona-server-mongodb:8.0.38-16`,
-  `hi/postgresql:18.7-1795672513` and `tritonserver:25.02-py3-igpu` (the largest). The scan
+  MongoDB's, PostgreSQL's and RabbitMQ's, each the tag in its StatefulSet. Eleven today
+  (`015`/`025` add none): cert-manager ×3, External Secrets, `kserve-controller`,
+  `kube-rbac-proxy`, `valkey:9.1.1-alpine3.24`, `percona-server-mongodb:8.0.38-16`,
+  `hi/postgresql:18.7-1795672513`, `hi/rabbitmq:4.3.8-1796177692` and
+  `tritonserver:25.02-py3-igpu` (the largest). The scan
   reads only `image:` fields, so a
   model's `oci://` image, and images named inside `inferenceservice-config`, go in
   `SERVICE_IMAGES` when used.
@@ -852,7 +940,8 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
   every Service, and a headless `serviceName`. Those last checks are shared helpers
   (`generated_once`, `passwords_generated`, `distribution_limited`, `certificate_at`,
   `headless_service`; the two branches each wrote their own and were merged onto these) that
-  the next two sections run too. For MongoDB: no `command:` (the entrypoint makes the users),
+  the next three sections run too, with `mounted_file` (a file as the pod mounts it from a
+  ConfigMap). For MongoDB: no `command:` (the entrypoint makes the users),
   `mongod` with `--auth`, `PERCONA_TELEMETRY_DISABLE` a non-zero integer, no password variable
   with a plain value, `root` from a file in the projected passwords, a ConfigMap at
   `/docker-entrypoint-initdb.d` whose scripts read every other projected file, `root` and
@@ -865,7 +954,18 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
   memory emptyDir that `tls-reload` is given and shares; three `pg_isready -h <socket> -U`
   probes; one `PGDATA` in init and server, below a claim's mount, `-D $(PGDATA)`,
   `OnRootMismatch`, a fast preStop; `init-db.sh` given the password directory, `postgres` and
-  `app` among its files, role names `init-db.sh` takes. It prints `du -sh` of the cache, which the
+  `app` among its files, role names `init-db.sh` takes. For RabbitMQ, from the `rabbitmq.conf`
+  and `enabled_plugins` the pod mounts: no variable moving its config or data, no
+  `advanced.config`, `listeners.tcp = none` and no named TCP listener, `listeners.ssl.default`
+  the container's `amqps` port, key and cert in one directory, no `loopback_users` at
+  `none`/`false`, distribution and epmd on 127.0.0.1, a `@localhost` node, `HOME` a memory
+  emptyDir, a claim at `/var/lib/rabbitmq`, an absolute watermark at most half the limit and
+  no relative one, `enabled_plugins` `[].`; the definitions file a memory emptyDir an init
+  container running `render-definitions.sh` writes, given the projected password directory;
+  in the template (read from the init container's ConfigMap) every user taking only its own
+  placeholder and the sha256 scheme, no `password` field, no `guest`, `root` and `app` among
+  them, `app` untagged and allowed on the vhost the credentials name, no dangling permission,
+  and the users and password files the same set. It prints `du -sh` of the cache, which the
   eMMC pays for twice (`/usr` and containers-storage). Pods KServe builds at run time are in
   no render: their admission and GPU access are hardware questions.
 - `config.toml` — project-wide bib config with a **custom kickstart** (bib then adds only
@@ -949,8 +1049,8 @@ Both are idempotent and have been run end to end: station provisioned, devkit QS
 (every job registers, and unregisters in `if: always()`), `OPENSHIFT_PULL_SECRET` (build-time
 image pulls, never in the image), `JETSON_SSH_PUBKEY`, `JETSON_PASSWORD_HASH`
 (`openssl passwd -6`), `JETSON_KIOSK_PASSWORD_HASH` (`openssl passwd -6`, the kiosk login; in
-the image, passed to every layer build and mounted only by `kiosk/`). Valkey's, MongoDB's and
-PostgreSQL's passwords are no secret here: ESO generates them on each node. Registration replaced an entitlement-cert tarball. Username/password is
+the image, passed to every layer build and mounted only by `kiosk/`). Valkey's, MongoDB's,
+PostgreSQL's and RabbitMQ's passwords are no secret here: ESO generates them on each node. Registration replaced an entitlement-cert tarball. Username/password is
 maintainer preference; an org ID + activation key is narrower and needed for SSO/2FA accounts.
 Credentials go through `env:`. With Simple Content Access off, register needs `--auto-attach`.
 The subscription needs OpenShift and ACM entitlements, or `rhocp` and `rhacm` never appear. A self-hosted registered RHEL 9 aarch64 runner would remove registration entirely.
@@ -985,7 +1085,8 @@ hardware.
 3. Device plugin: the DaemonSet runs and allocatable `nvidia.com/gpu` equals the replica
    count. Run that many GPU pods at once and watch for OOM.
 4. Services: pods Running in `cert-manager` (3), `external-secrets-operator` (3), `kserve`
-   (1), `valkey` (1), `mongodb` (1) and `postgresql` (1, three containers counting init), with no registry. A failing `runAsUser` patch shows in `oc describe
+   (1), `valkey` (1), `mongodb` (1), `postgresql` (1, three containers counting init) and
+   `rabbitmq` (1, two counting init), with no registry. A failing `runAsUser` patch shows in `oc describe
    rs`. Check resources survived (`oc get deploy -A -o jsonpath`). `journalctl -u microshift |
    grep -i kustomization` shows a root still retrying — watch `040`. Every services pod's
    `openshift.io/scc` annotation should be `restricted-v2`.
@@ -1039,6 +1140,17 @@ hardware.
    leaves clients failing for seconds at most; `oc exec ... -c tls-reload -- psql ... -c 'show
    data_checksums'` → `on`; the restart of a deleted pod takes no 30 s for `tls-reload`
    (`oc get events`).
+   RabbitMQ: the same certificate, ExternalSecret, `CreatedOnce`, `Orphan`, label and refused
+   unlabelled-store checks with `rabbitmq` names; `oc logs rabbitmq-0` shows `Will not seed
+   default virtual host and user`, the 256 MiB watermark and `Server startup complete`, and
+   `oc exec rabbitmq-0 -- rabbitmqctl list_users` lists `app` and `root` only; from a labelled
+   namespace a client with `uri` and the `device-ca-bundle` publishes and consumes, while
+   `guest`, vhost `/`, a wrong password and plaintext 5672 are refused, and 25672 and 4369 on
+   the pod IP do not answer; `oc delete secret -n rabbitmq rabbitmq-tls` and within a few
+   minutes `openssl s_client -connect` shows the new serial with no restart; a durable message
+   survives deleting the pod and a reboot; `ls -ldn /var/lib/rabbitmq` writable by the assigned
+   UID (topolvm's fsGroup); `rabbitmqctl eval 'erlang:system_info(schedulers_online).'` is 1
+   (cgroup v2's quota); the arm64 image starts.
 5. Serve a model: first `pvc://` (model repository `oc cp`'d into a topolvm PVC), proving the
    Triton tag runs on r36.5 and an SCC-assigned UID can open the GPU (`id`, `ls -ln
    /dev/nvhost-ctrl-gpu /dev/nvmap`; if `root:video 0660`, add `supplementalGroups` on the
@@ -1085,6 +1197,10 @@ user; MongoDB: TLS (and how a renewed certificate reaches `mongod`), and a user 
 scoped to its own database instead of the shared `app`; PostgreSQL: who its users are (one
 `app` role and database today; a role per client is a password file and an ExternalSecret
 away), the 4Gi PVC and 1Gi memory, and moving to 19 once the hardened image has a 19 stream;
+RabbitMQ: whether clients need the management UI or Prometheus metrics (each a plugin and a
+TLS-only listener), a user and vhost per client instead of the shared `app`, classic or quorum
+as the default queue type on the eMMC, the 2Gi PVC and 512Mi, and 4.4 once the hardened image
+has a 4.4 stream;
 the kiosk's `KIOSK_URL`, what the screen costs Triton once measured, and
 the frontend's video codec, preview size and on-screen keyboard.
 

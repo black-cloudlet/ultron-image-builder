@@ -1,0 +1,208 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  labels:
+    app.kubernetes.io/name: rabbitmq
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rabbitmq
+  ports:
+    - name: amqps
+      port: 5671
+      targetPort: amqps
+---
+# The StatefulSet's governing Service: headless, so the pod gets its own name,
+# rabbitmq-0.rabbitmq-headless.rabbitmq.svc.cluster.local.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq-headless
+  labels:
+    app.kubernetes.io/name: rabbitmq
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: rabbitmq
+  ports:
+    - name: amqps
+      port: 5671
+      targetPort: amqps
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  labels:
+    app.kubernetes.io/name: rabbitmq
+spec:
+  serviceName: rabbitmq-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rabbitmq
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rabbitmq
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+        # restricted-v2 sets the fsGroup, through which the assigned UID
+        # writes the data volume. Its first pass leaves the volume's root
+        # with that group; after that kubelet leaves the data alone, rather
+        # than walking every message segment on the eMMC at each mount.
+        fsGroupChangePolicy: OnRootMismatch
+      # SIGTERM stops RabbitMQ cleanly (seconds, locally). Killed instead, it
+      # rebuilds its message store indices at the next start, which grows
+      # with the backlog.
+      terminationGracePeriodSeconds: 120
+      # definitions.json with the generated passwords' hashes, into memory:
+      # the template is in the ConfigMap, the passwords in their own Secrets,
+      # and only this container reads them.
+      initContainers:
+        - name: definitions
+          image: registry.access.redhat.com/hi/rabbitmq:4.3.8-1796177692
+          imagePullPolicy: IfNotPresent
+          command:
+            - bash
+            - /etc/rabbitmq/render-definitions.sh
+            - /etc/rabbitmq/definitions.json
+            - /run/rabbitmq-passwords
+            - /etc/rabbitmq-definitions/definitions.json
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/rabbitmq
+              readOnly: true
+            - name: passwords
+              mountPath: /run/rabbitmq-passwords
+              readOnly: true
+            - name: definitions
+              mountPath: /etc/rabbitmq-definitions
+      containers:
+        - name: rabbitmq
+          image: registry.access.redhat.com/hi/rabbitmq:4.3.8-1796177692
+          imagePullPolicy: IfNotPresent
+          # The image's entrypoint, spelled out: everything else is
+          # rabbitmq.conf, mounted over /etc/rabbitmq.
+          command: ["rabbitmq-server"]
+          env:
+            # Fixed, not the pod's hostname: the data directory is named after
+            # the node, and the CLI tools reach it over loopback only.
+            - name: RABBITMQ_NODENAME
+              value: rabbit@localhost
+            # epmd, which the CLI tools ask for the node's distribution port,
+            # on loopback; rabbitmq.conf binds the port itself the same way.
+            - name: ERL_EPMD_ADDRESS
+              value: 127.0.0.1
+            # Where the Erlang cookie is made, a new one at every start: in
+            # memory, so it never reaches the eMMC, and off the data volume,
+            # where kubelet's fsGroup pass would make it group-readable and
+            # the node would refuse to start. oc exec shares the variable, so
+            # rabbitmqctl in this container finds it.
+            - name: HOME
+              value: /run/rabbitmq
+          ports:
+            - name: amqps
+              containerPort: 5671
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          # TCP, not rabbitmq-diagnostics: each CLI call boots an Erlang VM
+          # (most of a second of CPU). A bare connect and close logs nothing
+          # (seen locally). The TLS listener opens only after the definitions
+          # are imported and the queues recovered, which the startup probe
+          # gives five minutes, a large backlog after an unclean stop included.
+          startupProbe:
+            tcpSocket:
+              port: amqps
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: amqps
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: amqps
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+            - name: config
+              mountPath: /etc/rabbitmq
+              readOnly: true
+            - name: definitions
+              mountPath: /etc/rabbitmq-definitions
+              readOnly: true
+            - name: tls
+              mountPath: /etc/rabbitmq-tls
+              readOnly: true
+            - name: home
+              mountPath: /run/rabbitmq
+      # 0444: the container's UID is assigned by the SCC, and it reads these
+      # without counting on an fsGroup. They are visible only inside this pod.
+      volumes:
+        - name: config
+          configMap:
+            name: rabbitmq-config
+        - name: passwords
+          projected:
+            defaultMode: 0444
+            sources:
+              - secret:
+                  name: rabbitmq-root-password
+                  items:
+                    - key: password
+                      path: root
+              - secret:
+                  name: rabbitmq-app-password
+                  items:
+                    - key: password
+                      path: app
+        # Memory, not disk: the hashes never touch the eMMC.
+        - name: definitions
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tls
+          secret:
+            secretName: rabbitmq-tls
+            defaultMode: 0444
+        - name: home
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 2Gi

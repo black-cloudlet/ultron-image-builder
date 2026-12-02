@@ -1,0 +1,26 @@
+# RabbitMQ's server certificate, from the node's own CA (015). Renewed in place
+# 30 days before it expires; Erlang's TLS layer revalidates its cache of these
+# files every two minutes, so new connections get the new one with no restart.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: rabbitmq
+spec:
+  secretName: rabbitmq-tls
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: device-ca
+  dnsNames:
+    - rabbitmq
+    - rabbitmq.rabbitmq
+    - rabbitmq.rabbitmq.svc
+    - rabbitmq.rabbitmq.svc.cluster.local
+    - rabbitmq-headless.rabbitmq.svc.cluster.local
+    - rabbitmq-0.rabbitmq-headless.rabbitmq.svc.cluster.local
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+    - digital signature
+    - server auth

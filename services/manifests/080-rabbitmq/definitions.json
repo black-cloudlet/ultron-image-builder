@@ -1,0 +1,23 @@
+{
+  "vhosts": [
+    {"name": "app"}
+  ],
+  "users": [
+    {
+      "name": "root",
+      "password_hash": "@RABBITMQ_ROOT_PASSWORD_HASH@",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": ["administrator"]
+    },
+    {
+      "name": "app",
+      "password_hash": "@RABBITMQ_APP_PASSWORD_HASH@",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    }
+  ],
+  "permissions": [
+    {"user": "root", "vhost": "app", "configure": ".*", "write": ".*", "read": ".*"},
+    {"user": "app", "vhost": "app", "configure": ".*", "write": ".*", "read": ".*"}
+  ]
+}

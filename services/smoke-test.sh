@@ -75,6 +75,7 @@ expect_workloads 030-kserve "Deployment/kserve-controller-manager"
 expect_workloads 050-valkey "StatefulSet/valkey"
 expect_workloads 060-mongodb "StatefulSet/mongodb"
 expect_workloads 070-postgresql "StatefulSet/postgresql"
+expect_workloads 080-rabbitmq "StatefulSet/rabbitmq"
 
 eso=$render/020-external-secrets.json
 
@@ -160,11 +161,12 @@ csc=$(jq -r '.[] | select(.kind == "ClusterStorageContainer") | .metadata.name' 
 [[ -z $csc ]] || fail "the kserve render carries a ClusterStorageContainer:" $csc
 echo "   no ClusterStorageContainer"
 
-# Shared by the stateful services below, Valkey, MongoDB and PostgreSQL, which
-# are built alike: one StatefulSet pod behind a headless Service, passwords ESO
-# generates on the node, the application user's sent to labelled namespaces,
-# and for Valkey and PostgreSQL a certificate from the device CA. Each section sets sroot (its root) and sr
-# (its render); every failure lists the root.
+# Shared by the stateful services below, Valkey, MongoDB, PostgreSQL and
+# RabbitMQ, which are built alike: one StatefulSet pod behind a headless
+# Service, passwords ESO generates on the node, the application user's sent to
+# labelled namespaces, and for all but MongoDB a certificate from the device CA.
+# Each section sets sroot (its root) and sr (its render); every failure lists
+# the root.
 sfail() { fail "$@" "-- $sroot:" "$(ls -la "$sroot" 2>&1)"; }
 # Mounts, by volume: what the pod spec says is mounted at a directory, in the
 # main containers (c) or the init containers (i), or only the one named.
@@ -175,6 +177,16 @@ vol_at() {
 		| select($n == "" or .name == $n)
 		| .volumeMounts[]? | select(.mountPath == $d) | . as $m
 		| $s.volumes[] | select(.name == $m.name) | . + {readOnly: ($m.readOnly == true)}' "$sr"
+}
+# The text of a file a container mounts from a ConfigMap: what the server
+# reads, rather than the root's copy. By default the main container mname.
+# Usage: mounted_file <path> [c|i] [container]
+mounted_file() {
+	local cm
+	cm=$(vol_at "${2:-c}" "$(dirname "$1")" "${3-$mname}" | jq -r '.configMap.name // empty')
+	[[ -n $cm ]] || return 1
+	jq -er --arg n "$cm" --arg f "$(basename "$1")" \
+		'.[] | select(.kind == "ConfigMap" and .metadata.name == $n) | .data[$f]' "$sr"
 }
 # Sets pwdir, where the init container reads the passwords: its one projected
 # volume, one file per user, named after the user. Not printed: a failure
@@ -456,14 +468,6 @@ main=$(jq -c "$W"' workloads | podspec | .containers[] | select(.command[0] == "
 [[ $(jq -s length <<<"$main") == 1 ]] \
 	|| sfail "want one container whose command is postgres, got:" "$(jq -r .name <<<"$main")"
 mname=$(jq -r .name <<<"$main")
-# The text of a file the postgres container mounts from a ConfigMap.
-mounted_file() {
-	local cm
-	cm=$(vol_at c "$(dirname "$1")" "$mname" | jq -r '.configMap.name // empty')
-	[[ -n $cm ]] || return 1
-	jq -er --arg n "$cm" --arg f "$(basename "$1")" \
-		'.[] | select(.kind == "ConfigMap" and .metadata.name == $n) | .data[$f]' "$sr"
-}
 cfgfile=$(jq -r '.command as $c | range(1; $c | length) | select($c[. - 1] == "-c")
 	| $c[.] | select(startswith("config_file=")) | sub("^config_file="; "")' <<<"$main")
 [[ -n $cfgfile ]] || sfail "the postgres command has no '-c config_file=', so the" \
@@ -593,6 +597,157 @@ for r in "${roles[@]}"; do
 done
 passwords_generated "$pwdir" "${roles[@]}"
 distribution_limited "$(password_secret "$pwdir" postgres)"
+headless_service
+
+echo "== rabbitmq =="
+# RabbitMQ imports definitions.json at every start: its users, their tags and
+# permissions, the app vhost. The init container fills the template with salted
+# hashes of passwords ESO generates on the node. Read from the render's
+# ConfigMaps, the files the pod mounts, because none of this fails the build: a
+# wrong line crash-loops the pod on a node nobody can ssh into, or, worse, takes
+# plaintext AMQP, opens the Erlang distribution port to every pod, or sends a
+# password to a namespace it should not reach. Every failure lists the root.
+sroot=/usr/lib/microshift/manifests.d/080-rabbitmq
+sr=$render/080-rabbitmq.json
+main=$(jq -c "$W"' workloads | podspec | .containers[] | select(.command[0] == "rabbitmq-server")' "$sr")
+[[ $(jq -s length <<<"$main") == 1 ]] \
+	|| sfail "want one container whose command is rabbitmq-server, got:" "$(jq -r .name <<<"$main")"
+mname=$(jq -r .name <<<"$main")
+menv() { jq -r --arg n "$1" '[.env[]? | select(.name == $n)] | if . == [] then "" else .[0].value // "(from a source)" end' <<<"$main"; }
+# Each of these moves a file or directory away from where this section looks.
+moved=$(jq -r '.env[]?.name | select(test("^RABBITMQ_(CONFIG_FILES?|ADVANCED_CONFIG_FILE|ENABLED_PLUGINS(_FILE)?|DATA_DIR|MNESIA_BASE|MNESIA_DIR)$"))' <<<"$main")
+[[ -z $moved ]] || sfail "$mname sets" $moved "- each moves RabbitMQ's configuration or data" \
+	"away from where this section reads them"
+rconf=$(mounted_file /etc/rabbitmq/rabbitmq.conf) \
+	|| sfail "/etc/rabbitmq/rabbitmq.conf is not a file in a ConfigMap the $mname container mounts"
+# Erlang terms read after rabbitmq.conf, able to override anything below.
+! mounted_file /etc/rabbitmq/advanced.config >/dev/null \
+	|| sfail "the ConfigMap at /etc/rabbitmq has an advanced.config, which can override every setting checked here"
+# Key = value; the last setting of a key wins; comments dropped.
+rmq_conf() {
+	awk -v k="$1" '{ sub(/#.*/, "") } (i = index($0, "=")) {
+		key = substr($0, 1, i - 1); gsub(/[[:space:]]/, "", key)
+		if (key == k) { v = substr($0, i + 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); val = v; f = 1 } }
+		END { if (f) print val }' <<<"$rconf"
+}
+# TLS only. listeners.tcp = none overrides every listeners.tcp.<name>, but one
+# there says somebody meant a plaintext port.
+[[ $(rmq_conf listeners.tcp) == none ]] \
+	|| sfail "rabbitmq.conf must say listeners.tcp = none, got '$(rmq_conf listeners.tcp)':" \
+		"a plaintext AMQP listener carries every password in the clear"
+named=$(sed 's/#.*//' <<<"$rconf" | grep -oE '^[[:space:]]*listeners\.tcp\.[^[:space:]=]+' || true)
+[[ -z $named ]] || sfail "rabbitmq.conf names plaintext listeners:" $named
+port=$(jq -r '.ports[]? | select(.name == "amqps") | .containerPort' <<<"$main")
+[[ -n $port && $(rmq_conf listeners.ssl.default) == "$port" ]] \
+	|| sfail "rabbitmq.conf's listeners.ssl.default '$(rmq_conf listeners.ssl.default)' is not" \
+		"the $mname container's amqps port '$port', which the Services and probes use"
+tlsdir=$(dirname "$(rmq_conf ssl_options.certfile)")
+[[ $(dirname "$(rmq_conf ssl_options.keyfile)") == "$tlsdir" ]] \
+	|| sfail "rabbitmq.conf's ssl_options.keyfile '$(rmq_conf ssl_options.keyfile)' is not in $tlsdir with the certfile"
+certificate_at "$tlsdir" "$mname"
+echo "   TLS only, on $port, files in $tlsdir"
+# guest exists only if something creates it, and then must stay on loopback.
+! sed 's/#.*//' <<<"$rconf" | grep -Eq '^[[:space:]]*loopback_users[^=]*=[[:space:]]*(none|false)[[:space:]]*$' \
+	|| sfail "rabbitmq.conf lets loopback-only users (guest, password guest) log in from the network"
+# Erlang distribution: whoever reaches it with the cookie runs code in the
+# broker. Loopback only, and the node named for it: with another host part the
+# CLI tools look for it on the pod address, and the data directory, named after
+# the node, starts empty.
+[[ $(rmq_conf distribution.listener.interface) == 127.0.0.1 && $(menv ERL_EPMD_ADDRESS) == 127.0.0.1 ]] \
+	|| sfail "Erlang distribution must listen on loopback only: want distribution.listener.interface" \
+		"= 127.0.0.1 in rabbitmq.conf (got '$(rmq_conf distribution.listener.interface)') and" \
+		"ERL_EPMD_ADDRESS=127.0.0.1 on $mname (got '$(menv ERL_EPMD_ADDRESS)')"
+[[ $(menv RABBITMQ_NODENAME) == *@localhost ]] \
+	|| sfail "RABBITMQ_NODENAME is '$(menv RABBITMQ_NODENAME)', want <name>@localhost"
+# Erlang refuses a cookie its group can read, and kubelet's fsGroup pass on
+# the data volume would make it so.
+home=$(menv HOME)
+[[ $home == /* && $(vol_at c "$home" "$mname" | jq -r '.emptyDir.medium // empty') == Memory ]] \
+	|| sfail "HOME '$home', where Erlang makes its cookie, is not a memory emptyDir of $mname"
+echo "   distribution on loopback, node $(menv RABBITMQ_NODENAME), cookie in memory"
+# The image's data directory must be the claim, or every queue and message is
+# lost with the container.
+claims=$(jq -r "$W"' workloads | .spec.volumeClaimTemplates[]?.metadata.name' "$sr")
+m=$(jq -r '.volumeMounts[]? | select(.mountPath == "/var/lib/rabbitmq") | .name' <<<"$main")
+[[ -n $m ]] && grep -qx "$m" <<<"$claims" \
+	|| sfail "$mname does not mount a volumeClaimTemplate at /var/lib/rabbitmq, the image's data directory"
+# A relative watermark is of the host's RAM, not the container's limit: on the
+# SOM, many times the limit, and the OOM killer acts first. Half the limit, as
+# the conf says why.
+to_bytes() {
+	local n=${1%%[!0-9]*} u=${1#"${1%%[!0-9]*}"}
+	[[ -n $n ]] || return 1
+	case $u in '') echo "$n" ;; Ki|KiB) echo $((n << 10)) ;; Mi|MiB) echo $((n << 20)) ;;
+	Gi|GiB) echo $((n << 30)) ;; *) return 1 ;; esac
+}
+wm=$(rmq_conf vm_memory_high_watermark.absolute)
+lim=$(jq -r '.resources.limits.memory // empty' <<<"$main")
+[[ -z $(rmq_conf vm_memory_high_watermark.relative) ]] && wmb=$(to_bytes "$wm") && limb=$(to_bytes "$lim") \
+	&& (( wmb > 0 && 2 * wmb <= limb )) \
+	|| sfail "rabbitmq.conf needs vm_memory_high_watermark.absolute in KiB, MiB or GiB, at most" \
+		"half the $lim limit, and no relative one; got absolute '$wm', relative" \
+		"'$(rmq_conf vm_memory_high_watermark.relative)'"
+echo "   watermark $wm of $lim, data on claim $m"
+# Every listening plugin opens a plaintext port by default.
+plugins=$(mounted_file /etc/rabbitmq/enabled_plugins | sed 's/%.*//' | tr -d '[:space:]' || true)
+[[ $plugins == '[].' ]] || sfail "/etc/rabbitmq/enabled_plugins must be [].; got '$plugins'"
+# Definitions: written into memory by the init container, imported at boot.
+defs=$(rmq_conf definitions.local.path)
+[[ $(rmq_conf definitions.import_backend) == local_filesystem && -n $defs && -z $(rmq_conf load_definitions) ]] \
+	|| sfail "rabbitmq.conf must import definitions with definitions.import_backend = local_filesystem" \
+		"and definitions.local.path, and not also load_definitions"
+defdir=$(dirname "$defs")
+[[ $(vol_at c "$defdir" "$mname" | jq -r '.emptyDir.medium // empty') == Memory ]] \
+	|| sfail "RabbitMQ does not import $defs from a memory emptyDir:" "$(vol_at c "$defdir" "$mname")"
+init=$(jq -c "$W"' workloads | podspec | .initContainers[]? | select(any(.command[]?; endswith("/render-definitions.sh")))' "$sr")
+[[ -n $init ]] || sfail "no init container runs render-definitions.sh: RabbitMQ would have no users"
+iname=$(jq -r .name <<<"$init")
+[[ $(vol_at i "$defdir" "$iname" | jq -r 'select(.readOnly | not) | .emptyDir.medium // empty') == Memory ]] \
+	|| sfail "the $iname init container does not write the memory emptyDir at $defdir"
+read -r tpl ipw out < <(jq -r '.command | (map(endswith("/render-definitions.sh")) | index(true)) as $i
+	| .[$i + 1:$i + 4] | join(" ")' <<<"$init")
+password_dir
+[[ $out == "$defs" && $ipw == "$pwdir" ]] \
+	|| sfail "render-definitions.sh is given '$ipw' and writes '$out'; want the password directory" \
+		"$pwdir and $defs, what RabbitMQ imports"
+template=$(mounted_file "$tpl" i "$iname") \
+	|| sfail "the template $tpl is not a file in a ConfigMap the $iname init container mounts"
+jq -e . <<<"$template" >/dev/null || sfail "$tpl does not parse as JSON"
+# Users: each takes only its own placeholder, which render-definitions.sh
+# fills with a hash in RabbitMQ's sha256 scheme. A password field would be
+# plaintext in git and every registry.
+bad=$(jq -r '.users[]? | .name as $n | ("@RABBITMQ_" + ($n | ascii_upcase) + "_PASSWORD_HASH@") as $ph
+	| if ($n | test("^[a-z0-9_]+$") | not) then "\($n): user names are [a-z0-9_]+"
+	elif $n == "guest" then "guest: the well-known default user"
+	elif has("password") then "\($n): a plaintext password"
+	elif .password_hash != $ph then "\($n): password_hash is \(.password_hash), want \($ph)"
+	elif .hashing_algorithm != "rabbit_password_hashing_sha256" then
+		"\($n): hashing_algorithm is \(.hashing_algorithm), want rabbit_password_hashing_sha256"
+	else empty end' <<<"$template")
+[[ -z $bad ]] || sfail "users in $tpl:" "$bad"
+mapfile -t users < <(jq -r '.users[]?.name' <<<"$template" | sort)
+for want in root app; do
+	[[ " ${users[*]} " == *" $want "* ]] || sfail "$tpl has no $want user"
+done
+# app is what every client namespace gets: no tags, which are root's.
+[[ $(jq -c '.users[] | select(.name == "app") | .tags | if type == "string" then split(",") else . end' <<<"$template") == '[]' ]] \
+	|| sfail "app has tags in $tpl; administrator, monitoring, policymaker and management are root's"
+dangling=$(jq -r '[.users[]?.name] as $u | [.vhosts[]?.name] as $v | .permissions[]?
+	| select((.user as $x | $u | index($x) | not) or (.vhost as $x | $v | index($x) | not))
+	| "\(.user)@\(.vhost)"' <<<"$template")
+[[ -z $dangling ]] || sfail "permissions in $tpl for a user or vhost it does not define:" $dangling
+# The vhost clients are sent to must be one app may use.
+vh=$(jq -r '.[] | select(.kind == "ClusterExternalSecret") | .spec.externalSecretSpec.target.template.data
+	| select(.username == "app") | .vhost' "$sr")
+jq -e --arg v "$vh" 'any(.permissions[]?; .user == "app" and .vhost == $v)' <<<"$template" >/dev/null \
+	|| sfail "app has no permissions on vhost '$vh', the one ultron-rabbitmq-credentials gives clients"
+echo "   users ${users[*]}: hash placeholders; app untagged, on vhost $vh"
+paths=$(vol_at i "$pwdir" | jq -r '.projected.sources[]?.secret.items[]?.path' | sort | tr '\n' ' ')
+[[ $paths == "$(printf '%s\n' "${users[@]}" | tr '\n' ' ')" ]] \
+	|| sfail "the password files in $pwdir ($paths) are not the template's users (${users[*]})"
+bash -n "$sroot/render-definitions.sh" || sfail "$sroot/render-definitions.sh does not parse"
+passwords_generated "$pwdir" "${users[@]}"
+distribution_limited "$(password_secret "$pwdir" root)"
 headless_service
 
 echo "== restricted-v2 =="
