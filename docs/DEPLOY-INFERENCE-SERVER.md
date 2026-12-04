@@ -61,7 +61,7 @@ models/
 ```
 
 ```dockerfile
-FROM registry.access.redhat.com/ubi9/ubi-minimal
+FROM <quay_host>/<quay_org>/ubi-minimal:<ubi_tag>
 COPY models/ /models/
 ```
 
@@ -72,6 +72,7 @@ podman push <quay_host>/<quay_org>/resnet50:1
 ```
 
 - **A shell in the base** (`ubi-minimal`, `busybox`): KServe runs `sh` inside it. `FROM scratch` fails.
+- **The base from your Quay**, copied with all architectures: `BUILD-ARM64-IMAGES.md`, step 1.
 - **`linux/arm64`**: the Jetson is ARM.
 - **World-readable files**: the pod runs as a random UID.
 - **A new tag per version**: the device never re-pulls a tag it already has.
