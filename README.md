@@ -784,13 +784,13 @@ The design record, with every decision and why, is `CLAUDE.md`.
 | `bound-images/copy_embedded_images.sh` | boot time: restore the cache, prune what an older OS left |
 | `bound-images/copy-embedded-images.service` | runs it once per boot, before MicroShift |
 | `kiosk/Containerfile` | layer 3: GDM, GNOME Kiosk, Firefox |
-| `kiosk/gnome-kiosk-script` | waits for a monitor and the URL, runs Firefox, closes it on unplug, restarts it with back-off |
-| `kiosk/sshd-deny-kiosk.conf` | `sshd` refuses `kiosk`: its password is for the screen only |
-| `kiosk/polkit-deny-kiosk.rules` | polkit refuses `kiosk` every action |
-| `kiosk/sysusers.conf`, `kiosk/tmpfiles.conf` | the `kiosk` user, its home and session |
-| `kiosk/sysusers-credential.conf` | hands the image's password hash to `systemd-sysusers` |
-| `kiosk/jetson-kiosk.conf` | `KIOSK_URL` |
-| `kiosk/policies.json` | Firefox lockdown |
+| `kiosk/session/gnome-kiosk-script` | waits for a monitor and the URL, runs Firefox, closes it on unplug, restarts it with back-off |
+| `kiosk/session/jetson-kiosk.conf` | `KIOSK_URL` |
+| `kiosk/session/policies.json` | Firefox lockdown |
+| `kiosk/user/` | `sysusers.conf` and `tmpfiles.conf` (the `kiosk` user, its home and session); `sysusers-credential.conf` hands the image's password hash to `systemd-sysusers` |
+| `kiosk/lockdown/` | `sshd-deny-kiosk.conf` (`sshd` refuses `kiosk`: its password is for the screen only), `polkit-deny-kiosk.rules` (polkit refuses `kiosk` every action) |
+| `kiosk/display/` | the Jetson display and GPU fixes: SELinux module, `gdm.service` relabel drop-in, GPU rail-gating udev rule |
+| `kiosk/branding/` | login logo, background and avatar, `gdm-logo.dconf`, and `shell-theme.sh` which bakes the background into GNOME Shell's theme |
 | `kiosk/smoke-test.sh` | checks the layer is wired together |
 | `microshift/Containerfile` | layer 4: MicroShift, firewall, node IP, GPU device plugin, their images |
 | `microshift/manifests/` | device-plugin kustomization and the GPU time-slicing config |
