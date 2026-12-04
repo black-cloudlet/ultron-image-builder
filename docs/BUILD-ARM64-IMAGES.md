@@ -31,15 +31,17 @@ skopeo copy --all oci-archive:ubi-minimal.tar docker://<quay_host>/<quay_org>/ub
 
 ## 2. Install the Runner
 
-On the build machine, with podman and git from your offline RHEL 9 repositories:
+On the build machine, with podman, git and git-lfs from your offline RHEL 9 repositories:
 
 ```bash
-sudo dnf install -y podman git ./gitlab-runner_amd64.rpm
+sudo dnf install -y podman git git-lfs ./gitlab-runner_amd64.rpm
+sudo git lfs install --system
 sudo cp <your_ca>.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust
 grep gitlab-runner /etc/subuid /etc/subgid
 sudo loginctl enable-linger gitlab-runner
 ```
 
+- **git-lfs** matters for models kept in Git LFS (step 5). The Runner fetches LFS files only if Git LFS is installed and initialised for the user that runs it, which `--system` does for everyone. Without it, a clone holds ~130-byte pointer files instead of the model.
 - **The CA in the system trust** covers the Runner talking to GitLab, `git clone`, and podman talking to Quay.
 - **Jobs run as the `gitlab-runner` user**, so podman runs rootless. It needs a subordinate ID range in both `/etc/subuid` and `/etc/subgid`. If `grep` prints nothing for either, add one: `sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 gitlab-runner`.
 - **Linger** gives `gitlab-runner` a `/run/user/<uid>` directory, which rootless podman needs.
@@ -113,6 +115,7 @@ build-image:
 - **`$CI_COMMIT_SHORT_SHA`** gives every build a new tag, which the device needs to pull a new version.
 - **`podman rmi`** keeps the runner's disk from filling with built images; base layers stay cached.
 - **`podman logout`**: every job on this runner shares one login, as the same user.
+- **Large models:** keep them in Git with LFS: run `git lfs track "*.onnx"` before the first commit. GitLab 16.4 has LFS on by default, and by default stores its objects on the GitLab server's own disk. The instance's maximum push size also applies, so tell your GitLab admin how big your models are.
 
 ## If something fails
 
@@ -125,3 +128,4 @@ build-image:
 | `x509: certificate signed by unknown authority` | The CA is not in the system trust (step 2) |
 | `newuidmap` errors, or `there might not be enough IDs available` | `gitlab-runner` has no subordinate ID range (step 2) |
 | `no systemd user session available` warning | Linger is off (step 2) |
+| The model in the image is about 130 bytes, and Triton cannot load it | An LFS pointer: `git-lfs` is missing on the runner, or `git lfs install --system` was not run (step 2) |
