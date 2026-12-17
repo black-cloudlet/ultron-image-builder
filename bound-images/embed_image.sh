@@ -52,7 +52,13 @@ fi
 # Only the node's architecture; builder and node are both aarch64. A reference
 # pinned to a manifest-list digest still resolves: containers-storage looks an
 # image up by its explicit name before it looks by digest.
-mkdir -p "$CACHE_DIR"
+# One layer per image in the rechunked OS image (issue #81). rpm-ostree's
+# chunker puts a directory carrying user.component, and everything under it,
+# into a layer of that name instead of the shared unpackaged-content layer,
+# whose digest changes on every build. Its digest then follows the image's
+# content alone, so `bootc upgrade` skips an image that did not change.
+mkdir -p "$CACHE_DIR/$fsha"
+setfattr -n user.component -v "image-${fsha:0:12}" "$CACHE_DIR/$fsha"
 skopeo copy --multi-arch=system --preserve-digests "${additional_copy_args[@]}" \
 	"docker://$src" "dir:$CACHE_DIR/$fsha"
 echo "$dst,$fsha" >> "$CACHE_DIR/mapping.txt"

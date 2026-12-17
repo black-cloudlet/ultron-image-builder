@@ -18,6 +18,8 @@ COPY --chmod=0644 bound-images/copy-embedded-images.service \
 RUN systemctl enable copy-embedded-images.service
 
 # Edge Manager agent from ACM; ACM_VER matches the hub. No weak deps.
+# setfattr, which embed_image.sh runs in the layers above, is in the vendor
+# image (attr). Not listed here: dnf would upgrade attr and libattr with it.
 ARG ACM_VER
 ARG RHEL_VERSION
 RUN : "${RHEL_VERSION:?RHEL_VERSION is not set}" && \
