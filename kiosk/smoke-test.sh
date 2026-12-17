@@ -74,12 +74,14 @@ for img in "$logo" "$avatar" "$background"; do
 done
 
 echo "== the login screen and session can reach NVIDIA's GPU =="
-id -Gn gdm | grep -qw video || fail "gdm is in groups '$(id -Gn gdm)', not video: the login screen cannot open nvmap"
+grep -qw video <<<"$(id -Gn gdm)" || fail "gdm is in groups '$(id -Gn gdm)', not video: the login screen cannot open nvmap"
 # glvnd loads the vendor library by soname: not in the loader cache, EGL is
 # Mesa's and mutter refuses the GPU.
 vendor=/usr/share/glvnd/egl_vendor.d/10_nvidia.json
 lib=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ICD"]["library_path"])' "$vendor")
-ldconfig -p | grep -q "^[[:space:]]*$lib .*=> /" || {
+# Not ldconfig -p | grep -q: grep stops at the first match, ldconfig gets
+# SIGPIPE, and pipefail fails the check on a good image.
+grep -q "^[[:space:]]*$lib .*=> /" <<<"$(ldconfig -p)" || {
 	echo "$vendor names $lib, which the loader cache does not have:"
 	ldconfig -p | grep -i nvidia || true
 	ls -l /etc/ld.so.conf.d/
@@ -100,8 +102,8 @@ done
 echo "== the GPU stays powered =="
 # A second writer of railgate_enable wins or loses by run order.
 ours=/usr/lib/udev/rules.d/99-jetson-gpu-railgate.rules
-others=$(grep -rls railgate_enable /usr/lib/udev/rules.d /etc/udev/rules.d \
-	$(find /etc /usr/lib /usr/share -maxdepth 3 -name 'nvpmodel*.conf' 2>/dev/null) \
+mapfile -t nvpmodel < <(find /etc /usr/lib /usr/share -maxdepth 3 -name 'nvpmodel*.conf' 2>/dev/null)
+others=$(grep -rls railgate_enable /usr/lib/udev/rules.d /etc/udev/rules.d "${nvpmodel[@]}" \
 	| grep -vx "$ours" || true)
 [[ -z $others ]] || fail "railgate_enable is also written by: ${others//$'\n'/ }"
 

@@ -36,7 +36,7 @@ fi
 for unit in flightctl-agent.service bootc-fetch-apply-updates.service; do
 	if [[ ! -f /usr/lib/systemd/system/$unit ]]; then
 		echo "drop-in target missing: /usr/lib/systemd/system/$unit"
-		ls /usr/lib/systemd/system | grep -E 'flightctl|bootc' | sed 's/^/   /'
+		find /usr/lib/systemd/system -maxdepth 1 \( -name '*flightctl*' -o -name '*bootc*' \) -printf '   %f\n'
 		exit 1
 	fi
 done

@@ -1158,8 +1158,9 @@ the frontend's video codec, preview size and on-screen keyboard.
   handle is the ConfigMap key.
 
 **Git / delivery.** Develop on the session's branch, commit with a message that says *why*,
-push, and open a PR only when asked. Always state which files changed. Nothing runs CI on a PR,
-so a branch is validated by dispatching `ultron.yml` against it; a claim that
+push, and open a PR only when asked. Always state which files changed. A PR runs only
+`lint.yml` (shellcheck, actionlint, the kickstart, every kustomize root); nothing builds, so a
+branch is validated by dispatching `ultron.yml` against it; a claim that
 something is tested should say whether that means locally or dispatched.
 
 ## Quick reference

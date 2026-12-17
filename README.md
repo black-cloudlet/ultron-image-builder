@@ -454,10 +454,11 @@ Seven images come from the services layer today: cert-manager ×3, External Secr
 | `.github/workflows/build-image.yml` | reusable (`workflow_call`) | builds, tests and pushes **one layer** |
 | `.github/workflows/build-iso.yml` | reusable (`workflow_call`) | turns a pushed image into an **installer ISO** |
 | `.github/workflows/ultron.yml` | caller | chains them: `base` → `bound_images` → `kiosk` → `microshift` → `services` → `iso` |
+| `.github/workflows/lint.yml` | pull request, push to `main` | fast checks: shellcheck, actionlint, the kickstart, every kustomize root |
 
 `ultron.yml` runs on **push to `main`** that touches `base/`, `bound-images/`, `kiosk/`,
 `microshift/`, `services/`, `config.toml` or the workflows, and on **manual dispatch** (`workflow_dispatch`).
-**Nothing runs on a pull request**: to validate a branch, dispatch the workflow against it from the Actions tab.
+**A pull request runs only the lint checks** (`lint.yml`: shellcheck, actionlint, the kickstart, and a render of every kustomize root); nothing is built. To validate a branch's images, dispatch the workflow against it from the Actions tab.
 
 ### Where it runs
 

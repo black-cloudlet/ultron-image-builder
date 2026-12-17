@@ -47,7 +47,7 @@ fi
 unit=/etc/systemd/system/jtop.service
 if [[ ! -f $unit || -L $unit ]]; then
 	echo "not a regular file: $unit"
-	ls -la /etc/systemd/system | grep -i jtop | sed 's/^/   /'
+	find /etc/systemd/system -maxdepth 1 -iname '*jtop*' -exec ls -ld {} + | sed 's/^/   /'
 	exit 1
 fi
 exe=$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$unit")

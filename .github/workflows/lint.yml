@@ -1,0 +1,104 @@
+# Fast checks on every pull request, so a typo is caught in minutes instead of
+# an hour into an ultron.yml dispatch. Nothing is built or pushed here.
+name: lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # Files picked by shebang, so a script without a .sh suffix
+      # (gnome-kiosk-script) is checked too. Warnings and errors only.
+      - name: shellcheck
+        run: |
+          files=()
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            first=; IFS= read -r first < "$f" || true
+            if [[ $first =~ ^#!.*[/[:space:]](ba)?sh([[:space:]]|$) ]]; then files+=("$f"); fi
+          done < <(git ls-files)
+          printf '%s\n' "${files[@]}"
+          shellcheck -S warning "${files[@]}"
+
+  actionlint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          SHELLCHECK_OPTS: -S warning
+        run: |
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz actionlint
+          ./actionlint -color
+
+  kickstart:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # Same render and parse as build-iso.yml, with dummy values in place of
+      # the secrets: a kickstart that does not parse builds an ISO anyway, and
+      # anaconda then stops before its UI. pykickstart from PyPI here, since
+      # RHEL's needs a subscription; build-iso.yml still runs RHEL's own.
+      - name: Validate the kickstart
+        env:
+          RHEL_VERSION: ${{ vars.RHEL_VERSION || '9' }}
+          PYKICKSTART_VERSION: "3.78"
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet "pykickstart==${PYKICKSTART_VERSION}"
+          config=$(cat config.toml)
+          config=${config//@JETSON_SSH_PUBKEY@/ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDummyKeyForLintOnly lint}
+          config=${config//@JETSON_PASSWORD_HASH@/\$6\$lint\$dummy}
+          printf '%s\n' "$config" > /tmp/config.toml
+          if grep -q '@JETSON_' /tmp/config.toml; then
+            echo "::error::config.toml has a @JETSON_ placeholder that build-iso.yml does not substitute"; exit 1
+          fi
+          python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["customizations"]["installer"]["kickstart"]["contents"])' \
+            /tmp/config.toml > /tmp/ks.cfg
+          /tmp/venv/bin/ksvalidator -v "RHEL${RHEL_VERSION%%.*}" /tmp/ks.cfg
+
+  kustomize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # Renders every root MicroShift applies. The upstream installs are not in
+      # git, so they are fetched at the versions the image build uses; a patch
+      # that no longer matches upstream fails here.
+      - name: Fetch upstream installs
+        env:
+          CERT_MANAGER_VER: ${{ vars.CERT_MANAGER_VERSION }}
+          EXTERNAL_SECRETS_VER: ${{ vars.EXTERNAL_SECRETS_VERSION }}
+          KSERVE_VER: ${{ vars.KSERVE_VERSION }}
+          NVIDIA_DEVICE_PLUGIN_VER: ${{ vars.NVIDIA_DEVICE_PLUGIN_VERSION }}
+        run: |
+          curl -fsSL -o services/manifests/010-cert-manager/cert-manager.yaml \
+            "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VER:?CERT_MANAGER_VERSION is not set}/cert-manager.yaml"
+          curl -fsSL -o services/manifests/020-external-secrets/external-secrets.yaml \
+            "https://github.com/external-secrets/external-secrets/releases/download/${EXTERNAL_SECRETS_VER:?EXTERNAL_SECRETS_VERSION is not set}/external-secrets.yaml"
+          curl -fsSL -o services/manifests/030-kserve/kserve.yaml \
+            "https://github.com/kserve/kserve/releases/download/${KSERVE_VER:?KSERVE_VERSION is not set}/kserve.yaml"
+          curl -fsSL -o microshift/manifests/nvidia-device-plugin.yml \
+            "https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/${NVIDIA_DEVICE_PLUGIN_VER:?NVIDIA_DEVICE_PLUGIN_VERSION is not set}/deployments/static/nvidia-device-plugin.yml"
+      - name: kustomize build
+        run: |
+          rc=0
+          for root in services/manifests/*/ microshift/manifests/; do
+            echo "::group::$root"
+            kubectl kustomize "$root" > /dev/null || { echo "::error::$root does not render"; rc=1; }
+            echo "::endgroup::"
+          done
+          exit $rc
