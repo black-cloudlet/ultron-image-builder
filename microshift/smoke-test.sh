@@ -132,6 +132,11 @@ echo "== embedded images =="
 echo "embedded: $(wc -l < "$cache/mapping.txt") images"
 while IFS=, read -r img sha; do
 	[[ -f $cache/$sha/manifest.json ]] || not_embedded "no manifest.json for $img under $cache/$sha"
+	# Without it the image falls back into the shared layer the rechunk in
+	# services rewrites every build (issue #81); nothing else would notice.
+	comp=$(getfattr --only-values -n user.component "$cache/$sha" 2>/dev/null || true)
+	[[ $comp == "image-${sha:0:12}" ]] \
+		|| not_embedded "$cache/$sha ($img) has user.component '$comp', not image-${sha:0:12}"
 done < "$cache/mapping.txt"
 
 # Whether the images the manifests will ask for are actually in the cache.
